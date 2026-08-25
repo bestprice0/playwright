@@ -23,16 +23,18 @@ import React from 'react';
 import type { ContextEntry } from '@isomorphic/trace/entries';
 import type { SourceLocation } from '@isomorphic/trace/traceModel';
 import { TraceModel } from '@isomorphic/trace/traceModel';
+import type { UpdateSnapshot } from './attachmentsTab';
 import { Workbench } from './workbench';
 
 export const TraceView: React.FC<{
   item: { treeItem?: TreeItem, testFile?: SourceLocation, testCase?: reporterTypes.TestCase },
   rootDir?: string,
   onOpenExternally?: (location: SourceLocation) => void,
+  onUpdateSnapshot?: UpdateSnapshot,
   revealSource?: boolean,
   pathSeparator: string,
   onModelChange?: (model: TraceModel | undefined) => void,
-}> = ({ item, rootDir, onOpenExternally, revealSource, pathSeparator, onModelChange }) => {
+}> = ({ item, rootDir, onOpenExternally, onUpdateSnapshot, revealSource, pathSeparator, onModelChange }) => {
   const [model, setModel] = React.useState<{ model: TraceModel, isLive: boolean } | undefined>(undefined);
   const [counter, setCounter] = React.useState(0);
   const pollTimer = React.useRef<NodeJS.Timeout | null>(null);
@@ -55,7 +57,10 @@ export const TraceView: React.FC<{
     // Test finished.
     const attachment = result && result.duration >= 0 && result.attachments.find(a => a.name === 'trace');
     if (attachment && attachment.path) {
-      loadSingleTraceFile(attachment.path, result.startTime.getTime()).then(model => setModel({ model, isLive: false }));
+      loadSingleTraceFile(attachment.path, result.startTime.getTime()).then(model => {
+        addLocalAttachmentPaths(model, result);
+        setModel({ model, isLive: false });
+      });
       return;
     }
 
@@ -103,9 +108,28 @@ export const TraceView: React.FC<{
     status={item.treeItem?.status}
     defaultAnnotations={item.testCase?.annotations ?? []}
     onOpenExternally={onOpenExternally}
+    onUpdateSnapshot={onUpdateSnapshot}
     revealSource={revealSource}
   />;
 };
+
+function addLocalAttachmentPaths(model: TraceModel, result: reporterTypes.TestResult) {
+  const pathsByAttachment = new Map<string, string[]>();
+  for (const attachment of result.attachments) {
+    if (!attachment.path)
+      continue;
+    const key = JSON.stringify([attachment.name, attachment.contentType]);
+    const paths = pathsByAttachment.get(key) || [];
+    paths.push(attachment.path);
+    pathsByAttachment.set(key, paths);
+  }
+  for (const attachment of model.attachments) {
+    const key = JSON.stringify([attachment.name, attachment.contentType]);
+    const path = pathsByAttachment.get(key)?.shift();
+    if (path)
+      attachment.path = path;
+  }
+}
 
 const outputDirForTestCase = (testCase: reporterTypes.TestCase): string | undefined => {
   for (let suite: reporterTypes.Suite | undefined = testCase.parent; suite; suite = suite.parent) {
