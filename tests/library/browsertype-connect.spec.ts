@@ -1162,6 +1162,31 @@ test('should refuse connecting when versions do not match', async ({ connect, ch
   expect(error.message).toContain('client version: v' + getPlaywrightVersion(true));
 });
 
+test('should filter artifactsDir from unsafe launch options', async ({ connect, childProcess }, testInfo) => {
+  test.info().annotations.push({ type: 'issue', description: 'https://github.com/microsoft/playwright/issues/42394' });
+  const artifactsDir = testInfo.outputPath('artifacts');
+  fs.writeFileSync(artifactsDir, 'not a directory');
+  const server = new RunServer();
+  await server.start(childProcess, { unsafe: true, env: { PWTEST_UNDER_TEST: undefined } });
+  const browser = await connect(server.wsEndpoint(), {
+    headers: {
+      'x-playwright-launch-options': JSON.stringify({ artifactsDir }),
+    },
+  });
+  const context = await browser.newContext();
+  await context.tracing.start({ snapshots: true });
+  const page = await context.newPage();
+  await page.setContent('<div>hello</div>');
+  const tracePath = testInfo.outputPath('trace.zip');
+  await context.tracing.stop({ path: tracePath });
+  await context.close();
+  await browser.close();
+  await server.close();
+
+  const { actions } = await parseTraceRaw(tracePath);
+  expect(actions).toContain('Set content');
+});
+
 test('should timeout after redirect when connecting over http', async ({ connect, server }) => {
   server.setRedirect('/connect/json', '/connect/slow');
   let aborted = false;
