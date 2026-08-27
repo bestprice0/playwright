@@ -14,6 +14,9 @@
  * limitations under the License.
  */
 
+import { defaultCallId, parseClientSideCallMetadata } from './traceUtils';
+
+import type { SerializedStack } from './traceUtils';
 import type * as trace from '@trace/trace';
 import type * as traceV3 from './versions/traceV3';
 import type * as traceV4 from './versions/traceV4';
@@ -48,6 +51,7 @@ export class TraceModernizer {
   private _jsHandles = new Map<string, { preview: string }>();
   private _consoleObjects = new Map<string, { type: string, text: string, location: { url: string, lineNumber: number, columnNumber: number }, args?: { preview: string, value: string }[] }>();
   private _apiRequestRef: string | undefined;
+  private _legacyCallIdToStepId = new Map<string, string>();
 
   constructor(contextEntry: ContextEntry, snapshotStorage: SnapshotStorage) {
     this._contextEntry = contextEntry;
@@ -57,6 +61,18 @@ export class TraceModernizer {
   appendTrace(trace: string) {
     for (const line of trace.split('\n'))
       this._appendEvent(line);
+  }
+
+  appendStacks(stacks: string) {
+    const data = JSON.parse(stacks);
+    const normalized: SerializedStack[] = data.stacks.map(([id, ...rest]: any) => {
+    // Transform legacy numeric call ids into string ids.
+      const callId = typeof id === 'number' ? defaultCallId(id) : id;
+      return [this._legacyCallIdToStepId.get(callId) ?? callId, ...rest];
+    });
+    const callMetadata = parseClientSideCallMetadata({ files: data.files, stacks: normalized });
+    for (const action of this._actionMap.values())
+      action.stack = action.stack || callMetadata.get(action.callId);
   }
 
   actions(): ActionEntry[] {
@@ -218,9 +234,26 @@ export class TraceModernizer {
     let events = [event];
     for (; version < latestVersion; ++version)
       events = (this as any)[`_modernize_${version}_to_${version + 1}`].call(this, events);
-    for (const e of events)
+    for (const e of events) {
       this._normalizeResourceReferences(e);
+      this._normalizeCallIds(e);
+    }
     return events;
+  }
+
+  // The library and the test runner now identify the same call by the same id. Traces recorded
+  // before that carried the test runner step id alongside a call id of the library's own -
+  // rewrite them to the same convention, remembering the original id for `appendStacks`.
+  private _normalizeCallIds(event: any) {
+    if (event.type === 'before' || event.type === 'action') {
+      if (event.stepId && event.stepId !== event.callId)
+        this._legacyCallIdToStepId.set(event.callId, event.stepId);
+      delete event.stepId;
+    }
+    if (event.callId)
+      event.callId = this._legacyCallIdToStepId.get(event.callId) ?? event.callId;
+    if (event.parentId)
+      event.parentId = this._legacyCallIdToStepId.get(event.parentId) ?? event.parentId;
   }
 
   // Traces recorded before trace-relative paths referenced blobs by bare sha1-style names:
