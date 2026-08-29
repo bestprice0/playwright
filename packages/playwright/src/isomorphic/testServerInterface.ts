@@ -57,6 +57,11 @@ export interface TestServerInterface {
 
   clearCache(params: {}): Promise<void>;
 
+  updateSnapshot(params: {
+    actualPath: string;
+    expectedPath: string;
+  }): Promise<void>;
+
   listFiles(params: {
     projects?: string[];
   }): Promise<{

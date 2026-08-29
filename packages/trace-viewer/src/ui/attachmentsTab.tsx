@@ -22,10 +22,13 @@ import { CodeMirrorWrapper, lineHeight } from '@web/components/codeMirrorWrapper
 import { isTextualMimeType } from '@isomorphic/mimeType';
 import { Expandable } from '@web/components/expandable';
 import { linkifyText } from '@web/renderUtils';
+import { ToolbarButton } from '@web/components/toolbarButton';
 import { clsx, useFlash } from '@web/uiUtils';
 import { useTraceModel } from './traceModelContext';
 
 import type { Attachment, TraceModel } from '@isomorphic/trace/traceModel';
+
+export type UpdateSnapshot = (params: { actualPath: string, expectedPath: string }) => Promise<void>;
 
 type ExpandableAttachmentProps = {
   attachment: Attachment;
@@ -90,9 +93,48 @@ const ExpandableAttachment: React.FunctionComponent<ExpandableAttachmentProps> =
   </div>;
 };
 
+function UpdateSnapshotButton({ actualPath, expectedPath, onUpdateSnapshot }: {
+  actualPath: string,
+  expectedPath: string,
+  onUpdateSnapshot: UpdateSnapshot,
+}) {
+  const [status, setStatus] = React.useState<'idle' | 'updating' | 'updated'>('idle');
+  const [error, setError] = React.useState<string>();
+
+  const updateSnapshot = React.useCallback(async () => {
+    setStatus('updating');
+    setError(undefined);
+    try {
+      await onUpdateSnapshot({ actualPath, expectedPath });
+      setStatus('updated');
+    } catch (error) {
+      setStatus('idle');
+      setError(error instanceof Error ? error.message : String(error));
+    }
+  }, [actualPath, expectedPath, onUpdateSnapshot]);
+
+  let label = 'Save actual as expected';
+  if (status === 'updating')
+    label = 'Saving expected';
+  else if (status === 'updated')
+    label = 'Expected saved';
+  else if (error)
+    label = 'Retry save';
+
+  return <ToolbarButton
+    className='attachments-update-snapshot'
+    disabled={status !== 'idle'}
+    errorBadge={error}
+    icon={status === 'updated' ? 'check' : undefined}
+    onClick={updateSnapshot}
+    title={error || label}
+  >{label}</ToolbarButton>;
+}
+
 export const AttachmentsTab: React.FunctionComponent<{
   revealedAttachmentCallId?: { callId: string },
-}> = ({ revealedAttachmentCallId }) => {
+  onUpdateSnapshot?: UpdateSnapshot,
+}> = ({ revealedAttachmentCallId, onUpdateSnapshot }) => {
   const model = useTraceModel();
   const { diffMap, screenshots, attachments } = React.useMemo(() => {
     const attachments = new Set(model?.visibleAttachments ?? []);
@@ -122,16 +164,25 @@ export const AttachmentsTab: React.FunctionComponent<{
     return <PlaceholderPanel text='No attachments' />;
 
   return <div className='attachments-tab'>
-    {[...diffMap.values()].map(({ expected, actual, diff }) => {
-      return <>
-        {expected && actual && <div className='attachments-section'>Image diff</div>}
-        {expected && actual && <ImageDiffView noTargetBlank={true} diff={{
+    {[...diffMap.entries()].map(([name, { expected, actual, diff }]) => {
+      if (!expected || !actual)
+        return null;
+      return <React.Fragment key={`${name}-${actual.callId}`}>
+        <div className={clsx('attachments-section', onUpdateSnapshot && 'attachments-image-diff-header')}>
+          <span>Image diff</span>
+          {onUpdateSnapshot && expected.path && actual.path && <UpdateSnapshotButton
+            actualPath={actual.path}
+            expectedPath={expected.path}
+            onUpdateSnapshot={onUpdateSnapshot}
+          />}
+        </div>
+        <ImageDiffView noTargetBlank={true} diff={{
           name: 'Image diff',
           expected: { attachment: { ...expected, path: downloadURL(model, expected) }, title: 'Expected' },
           actual: { attachment: { ...actual, path: downloadURL(model, actual) } },
           diff: diff ? { attachment: { ...diff, path: downloadURL(model, diff) } } : undefined,
-        }} />}
-      </>;
+        }} />
+      </React.Fragment>;
     })}
     {screenshots.size ? <div className='attachments-section'>Screenshots</div> : undefined}
     {[...screenshots.values()].map((a, i) => {

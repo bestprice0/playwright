@@ -242,18 +242,24 @@ test('should show snapshots for steps', {
 });
 
 test('should show image diff', async ({ runUITest }) => {
-  const { page } = await runUITest({
+  const firstExpected = createImage(100, 100, 255, 0, 0);
+  const secondExpected = createImage(100, 100, 0, 255, 0);
+  const { page, testProcess } = await runUITest({
     'playwright.config.js': `
       module.exports = {
-        snapshotPathTemplate: '{arg}{ext}'
+        snapshotPathTemplate: 'snapshots/{testFilePath}/{arg}{ext}'
       };
     `,
-    'snapshot.png': createImage(100, 100, 255, 0, 0),
+    'snapshots/a.test.ts/first.png': firstExpected,
+    'snapshots/a.test.ts/second.png': secondExpected,
     'a.test.ts': `
       import { test, expect } from '@playwright/test';
       test('vrt test', async ({ page }) => {
         await page.setViewportSize({ width: 100, height: 100 });
-        await expect(page).toHaveScreenshot('snapshot.png', { timeout: 2000 });
+        await page.setContent('<style>html, body { background: white; }</style>');
+        await expect.soft(page).toHaveScreenshot('first.png', { timeout: 2000 });
+        await page.setContent('<style>html, body { background: black; }</style>');
+        await expect.soft(page).toHaveScreenshot('second.png', { timeout: 2000 });
       });
     `,
   });
@@ -262,10 +268,27 @@ test('should show image diff', async ({ runUITest }) => {
   await expect(page.getByTestId('workbench-run-status')).toContainText('Failed');
 
   await page.getByText(/Attachments/).click();
-  await expect(page.getByText('Diff', { exact: true })).toBeVisible();
-  await expect(page.getByText('Actual', { exact: true })).toBeVisible();
-  await expect(page.getByText('Expected', { exact: true })).toBeVisible();
-  await expect(page.getByTestId('test-result-image-mismatch').locator('img')).toBeVisible();
+  await expect(page.getByText('Diff', { exact: true })).toHaveCount(2);
+  await expect(page.getByText('Actual', { exact: true })).toHaveCount(2);
+  await expect(page.getByText('Expected', { exact: true })).toHaveCount(2);
+  await expect(page.getByTestId('test-result-image-mismatch')).toHaveCount(2);
+
+  const secondActual = await page.getByRole('link', { name: 'second-actual.png' }).evaluate(async link => {
+    const response = await fetch((link as HTMLAnchorElement).href);
+    return [...new Uint8Array(await response.arrayBuffer())];
+  });
+  expect(Buffer.from(secondActual)).not.toEqual(secondExpected);
+
+  const updateSnapshots = page.locator('.attachments-update-snapshot');
+  await expect(updateSnapshots).toHaveCount(2);
+  await expect(updateSnapshots).toHaveText(['Save actual as expected', 'Save actual as expected']);
+  await updateSnapshots.nth(1).click();
+  await expect(updateSnapshots).toHaveText(['Save actual as expected', 'Expected saved']);
+  await expect(updateSnapshots.nth(1).locator('.codicon-check')).toBeVisible();
+
+  const snapshotDir = path.join(testProcess.params.cwd!, 'snapshots', 'a.test.ts');
+  expect(fs.readFileSync(path.join(snapshotDir, 'first.png'))).toEqual(firstExpected);
+  expect(fs.readFileSync(path.join(snapshotDir, 'second.png'))).toEqual(Buffer.from(secondActual));
 });
 
 test('should show screenshot', async ({ runUITest }) => {
